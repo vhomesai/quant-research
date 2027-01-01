@@ -1,0 +1,31 @@
+{
+  "created_at": "2027-01-01T19:14:46Z",
+  "initial_capital_usd": 1000.0,
+  "holdings": {
+    "BANANA-USDT": 42.53963002955665,
+    "VVV-USDT": 8.159154597156398,
+    "STRK-USDT": 1133.9558406966319,
+    "CC-USDT": 3825.632581094527
+  },
+  "total_fees_usd": 1.2000000000000002,
+  "history": [
+    {
+      "ts": "2027-01-01T19:14:46Z",
+      "equity_usd": 998.8,
+      "rebalanced": true,
+      "traded_usd": 1000.0,
+      "fee_usd": 1.2,
+      "target_weights": {
+        "BANANA-USDT": 0.216148,
+        "VVV-USDT": 0.310257,
+        "STRK-USDT": 0.088657,
+        "CC-USDT": 0.384938
+      }
+    }
+  ],
+  "last_rebalanced_at": "2027-01-01T19:14:46Z",
+  "last_checked_at": "2027-01-01T19:14:46Z",
+  "current_equity_usd": 998.8,
+  "pnl_usd": -1.2000000000000455,
+  "pnl_pct": -0.12000000000000455
+}
