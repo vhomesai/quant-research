@@ -1,0 +1,205 @@
+{
+  "entities": {
+    "PaperPortfolio": {
+      "title": "STR-001 Paper Portfolio",
+      "description": "User-owned STR-001 paper trading portfolio tracking OKX spot allocations, equity, fees, and rebalance history.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the portfolio owner",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "Portfolio display name",
+          "maxLength": 80
+        },
+        "strategy": {
+          "type": "string",
+          "description": "Strategy identifier (e.g. STR-001-TOP4)",
+          "maxLength": 40
+        },
+        "initialCapitalUsd": {
+          "type": "number",
+          "description": "Starting paper capital in USD"
+        },
+        "feeBps": {
+          "type": "number",
+          "description": "Simulated execution fee in basis points"
+        },
+        "cashUsd": {
+          "type": "number",
+          "description": "Uninvested cash balance in USD"
+        },
+        "totalFeesUsd": {
+          "type": "number",
+          "description": "Cumulative simulated trading fees paid in USD"
+        },
+        "lastEquityUsd": {
+          "type": "number",
+          "description": "Most recently recorded mark-to-market equity in USD"
+        },
+        "holdingsJson": {
+          "type": "string",
+          "description": "JSON-serialized map of instId to token quantity",
+          "maxLength": 4000
+        },
+        "targetWeightsJson": {
+          "type": "string",
+          "description": "JSON-serialized map of instId to target weight",
+          "maxLength": 4000
+        },
+        "rebalanceCount": {
+          "type": "number",
+          "description": "Total number of rebalances executed"
+        },
+        "lastRebalancedAt": {
+          "type": "string",
+          "description": "ISO timestamp of last rebalance",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO timestamp of creation",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO timestamp of last update",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "strategy",
+        "initialCapitalUsd",
+        "feeBps",
+        "cashUsd",
+        "totalFeesUsd",
+        "lastEquityUsd",
+        "holdingsJson",
+        "targetWeightsJson",
+        "rebalanceCount",
+        "lastRebalancedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SignalSnapshot": {
+      "title": "Quant Signal Snapshot",
+      "description": "Saved point-in-time capture of live STR-001, STR-007, Lead-Lag, or MATH-002 analytics.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the snapshot owner",
+          "maxLength": 128
+        },
+        "category": {
+          "type": "string",
+          "description": "Snapshot category: STR-001, MICROSTRUCTURE, or RISK-MATH",
+          "maxLength": 32
+        },
+        "symbol": {
+          "type": "string",
+          "description": "Primary OKX instrument or portfolio tag",
+          "maxLength": 32
+        },
+        "summary": {
+          "type": "string",
+          "description": "Short human-readable summary of the captured signal",
+          "maxLength": 240
+        },
+        "metricsJson": {
+          "type": "string",
+          "description": "JSON-serialized numeric metrics captured at snapshot time",
+          "maxLength": 6000
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO timestamp when snapshot was captured",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "category",
+        "symbol",
+        "summary",
+        "metricsJson",
+        "createdAt"
+      ]
+    },
+    "AlertRule": {
+      "title": "Real-Time Market Alert Rule",
+      "description": "User-configured threshold alert for live OKX/Binance microstructure or STR-001 drift.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the alert rule owner",
+          "maxLength": 128
+        },
+        "symbol": {
+          "type": "string",
+          "description": "OKX instrument ID (e.g. BTC-USDT)",
+          "maxLength": 32
+        },
+        "metric": {
+          "type": "string",
+          "description": "Monitored metric: thin_queue_pct, lead_lag_bp, spread_bp, obi_abs",
+          "maxLength": 32
+        },
+        "comparator": {
+          "type": "string",
+          "description": "Threshold comparison operator: lt or gt",
+          "maxLength": 8
+        },
+        "threshold": {
+          "type": "number",
+          "description": "Numeric alert threshold"
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether alert monitoring is active"
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional user note for the alert",
+          "maxLength": 140
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO timestamp of creation",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "symbol",
+        "metric",
+        "comparator",
+        "threshold",
+        "enabled",
+        "note",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/paperPortfolios/{portfolioId}": {
+      "schema": "PaperPortfolio",
+      "description": "Persistent STR-001 paper trading portfolios owned by authenticated users"
+    },
+    "/signalSnapshots/{snapshotId}": {
+      "schema": "SignalSnapshot",
+      "description": "Saved point-in-time live strategy and microstructure captures owned by authenticated users"
+    },
+    "/alertRules/{ruleId}": {
+      "schema": "AlertRule",
+      "description": "Custom real-time alert thresholds and watchlist monitors owned by authenticated users"
+    }
+  }
+}

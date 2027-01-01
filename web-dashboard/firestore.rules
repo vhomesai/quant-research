@@ -1,0 +1,155 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// 1. Collection paperPortfolios (ID: auto) -> fields:
+//    ownerId: string (required, immutable, 1..128)
+//    name: string (required, 1..80)
+//    strategy: string (required, immutable, 1..40)
+//    initialCapitalUsd: number (required, immutable, 100..10000000)
+//    feeBps: number (required, -5..50)
+//    cashUsd: number (required, 0..1000000000)
+//    totalFeesUsd: number (required, 0..100000000)
+//    lastEquityUsd: number (required, 0..1000000000)
+//    holdingsJson: string (required, 2..4000)
+//    targetWeightsJson: string (required, 2..4000)
+//    rebalanceCount: number (required, 1 on create, monotonic non-decreasing <= 100000)
+//    lastRebalancedAt: string (required, 10..40)
+//    createdAt: string (required, immutable, 10..40)
+//    updatedAt: string (required, 10..40)
+//
+// 2. Collection signalSnapshots (ID: auto) -> fields:
+//    ownerId: string (required, immutable, 1..128)
+//    category: string (required, enum: STR-001 | MICROSTRUCTURE | RISK-MATH)
+//    symbol: string (required, 1..32)
+//    summary: string (required, 1..240)
+//    metricsJson: string (required, 2..6000)
+//    createdAt: string (required, immutable, 10..40)
+//
+// 3. Collection alertRules (ID: auto) -> fields:
+//    ownerId: string (required, immutable, 1..128)
+//    symbol: string (required, 1..32)
+//    metric: string (required, enum: thin_queue_pct | lead_lag_bp | spread_bp | obi_abs)
+//    comparator: string (required, enum: lt | gt)
+//    threshold: number (required, -100000..100000)
+//    enabled: bool (required)
+//    note: string (required, 0..140)
+//    createdAt: string (required, immutable, 10..40)
+//
+// Access Matrix:
+// - paperPortfolios: get/list/delete: owner (resource.data.ownerId == request.auth.uid);
+//   create: authenticated owner (request.resource.data.ownerId == request.auth.uid, rebalanceCount == 1);
+//   update: owner (immutable: ownerId, createdAt, initialCapitalUsd, strategy; monotonic rebalanceCount).
+// - signalSnapshots: get/list/delete: owner (resource.data.ownerId == request.auth.uid);
+//   create: authenticated owner; update: denied (immutable records).
+// - alertRules: get/list/delete: owner (resource.data.ownerId == request.auth.uid);
+//   create: authenticated owner; update: owner (immutable: ownerId, createdAt).
+// - All other paths: denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function isCreatingOwnDoc() {
+      return isAuthenticated() && request.resource.data.ownerId == request.auth.uid;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidPaperPortfolio(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'strategy', 'initialCapitalUsd', 'feeBps',
+          'cashUsd', 'totalFeesUsd', 'lastEquityUsd', 'holdingsJson',
+          'targetWeightsJson', 'rebalanceCount', 'lastRebalancedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'strategy', 'initialCapitalUsd', 'feeBps',
+          'cashUsd', 'totalFeesUsd', 'lastEquityUsd', 'holdingsJson',
+          'targetWeightsJson', 'rebalanceCount', 'lastRebalancedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 80
+        && data.strategy is string && data.strategy.size() > 0 && data.strategy.size() <= 40
+        && data.initialCapitalUsd is number && data.initialCapitalUsd >= 100 && data.initialCapitalUsd <= 10000000
+        && data.feeBps is number && data.feeBps >= -5 && data.feeBps <= 50
+        && data.cashUsd is number && data.cashUsd >= 0 && data.cashUsd <= 1000000000
+        && data.totalFeesUsd is number && data.totalFeesUsd >= 0 && data.totalFeesUsd <= 100000000
+        && data.lastEquityUsd is number && data.lastEquityUsd >= 0 && data.lastEquityUsd <= 1000000000
+        && data.holdingsJson is string && data.holdingsJson.size() >= 2 && data.holdingsJson.size() <= 4000
+        && data.targetWeightsJson is string && data.targetWeightsJson.size() >= 2 && data.targetWeightsJson.size() <= 4000
+        && data.rebalanceCount is number && data.rebalanceCount >= 1 && data.rebalanceCount <= 100000
+        && data.lastRebalancedAt is string && data.lastRebalancedAt.size() >= 10 && data.lastRebalancedAt.size() <= 40
+        && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 40;
+    }
+
+    function isValidSignalSnapshot(data) {
+      return data.keys().hasAll([
+          'ownerId', 'category', 'symbol', 'summary', 'metricsJson', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'category', 'symbol', 'summary', 'metricsJson', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.category in ['STR-001', 'MICROSTRUCTURE', 'RISK-MATH']
+        && data.symbol is string && data.symbol.size() > 0 && data.symbol.size() <= 32
+        && data.summary is string && data.summary.size() > 0 && data.summary.size() <= 240
+        && data.metricsJson is string && data.metricsJson.size() >= 2 && data.metricsJson.size() <= 6000
+        && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 40;
+    }
+
+    function isValidAlertRule(data) {
+      return data.keys().hasAll([
+          'ownerId', 'symbol', 'metric', 'comparator', 'threshold', 'enabled', 'note', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'symbol', 'metric', 'comparator', 'threshold', 'enabled', 'note', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.symbol is string && data.symbol.size() > 0 && data.symbol.size() <= 32
+        && data.metric in ['thin_queue_pct', 'lead_lag_bp', 'spread_bp', 'obi_abs']
+        && data.comparator in ['lt', 'gt']
+        && data.threshold is number && data.threshold >= -100000 && data.threshold <= 100000
+        && data.enabled is bool
+        && data.note is string && data.note.size() <= 140
+        && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 40;
+    }
+
+    match /paperPortfolios/{portfolioId} {
+      allow get, list: if isDocOwner();
+      allow create: if isCreatingOwnDoc()
+        && isValidPaperPortfolio(request.resource.data)
+        && request.resource.data.rebalanceCount == 1;
+      allow update: if isDocOwner()
+        && isValidPaperPortfolio(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt', 'initialCapitalUsd', 'strategy'])
+        && request.resource.data.rebalanceCount >= resource.data.rebalanceCount;
+      allow delete: if isDocOwner();
+    }
+
+    match /signalSnapshots/{snapshotId} {
+      allow get, list: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidSignalSnapshot(request.resource.data);
+      allow update: if false;
+      allow delete: if isDocOwner();
+    }
+
+    match /alertRules/{ruleId} {
+      allow get, list: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidAlertRule(request.resource.data);
+      allow update: if isDocOwner()
+        && isValidAlertRule(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+      allow delete: if isDocOwner();
+    }
+  }
+}

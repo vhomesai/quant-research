@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OKX Quant Live — Real-Time Microstructure &amp; Strategy Terminal</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">Q</div>
+      <div>
+        <h1>OKX Quant Live</h1>
+        <p class="subtitle">Real-Time Order Book Microstructure, Cross-Venue Lead-Lag &amp; STR-001 Paper Terminal</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span id="okxFeedPill" class="feed-pill feed-warn">OKX Connecting</span>
+      <span id="bnFeedPill" class="feed-pill feed-warn">Binance Connecting</span>
+      <div id="authArea" class="auth-area"></div>
+    </div>
+  </header>
+
+  <div id="statusBanner" class="status-banner" role="alert" hidden></div>
+
+  <nav class="nav-bar" aria-label="Dashboard sections">
+    <button class="nav-tab active" data-tab="microstructure" type="button">Live Microstructure</button>
+    <button class="nav-tab" data-tab="str001" type="button">STR-001 &amp; Paper Portfolio</button>
+    <button class="nav-tab" data-tab="screener" type="button">OKX Fee Screener</button>
+    <button class="nav-tab" data-tab="risk" type="button">
+      MATH-002 Risk &amp; Alerts <span id="alertsCountBadge" class="count-badge" hidden>0</span>
+    </button>
+  </nav>
+
+  <main class="container">
+    <!-- TAB 1: LIVE MICROSTRUCTURE -->
+    <section id="panel-microstructure" class="tab-panel">
+      <div id="tickerStrip" class="ticker-strip"></div>
+
+      <div class="section-head">
+        <div>
+          <h2 id="activeSymTitle">BTC-USDT</h2>
+          <span id="thinQueueBadge" class="pill pill-green">NORMAL DEPTH</span>
+        </div>
+        <button id="btnCaptureMicro" class="btn btn-secondary btn-sm" type="button">Save Live Snapshot</button>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="label">OKX Mid Price</span>
+          <div id="kpiMid" class="kpi-val mono">—</div>
+        </div>
+        <div class="kpi-card">
+          <span class="label">Bid-Ask Spread</span>
+          <div id="kpiSpread" class="kpi-val mono">—</div>
+        </div>
+        <div class="kpi-card">
+          <span class="label">L5 Order Book Imbalance</span>
+          <div id="kpiObi" class="kpi-val mono">—</div>
+        </div>
+        <div class="kpi-card">
+          <span class="label">STR-007 Queue Ratio</span>
+          <div id="kpiQueueRatio" class="kpi-val mono">—</div>
+        </div>
+        <div class="kpi-card">
+          <span class="label">Binance → OKX Lead-Lag</span>
+          <div id="kpiLeadLag" class="kpi-val mono">—</div>
+        </div>
+        <div class="kpi-card">
+          <span class="label">Live Trade Flow (60s)</span>
+          <div id="kpiFlow" class="kpi-val mono">—</div>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <h3>Live L5 Order Book Depth</h3>
+          <div id="orderBookLadder" class="ob-ladder"></div>
+        </div>
+        <div class="card">
+          <h3>STR-007 Thin-Queue Toxicity &amp; OKX Fee Break-Even</h3>
+          <div id="str007Card" class="metric-list"></div>
+          <h3 class="mt-lg">Cross-Venue Lead-Lag Basis (bp)</h3>
+          <div id="leadLagChart" class="chart-box"></div>
+        </div>
+      </div>
+
+      <div class="card mt-md">
+        <h3>Live OKX Trade Tape</h3>
+        <div id="tradeTape" class="tape-grid"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: STR-001 SCANNER & PERSISTENT PAPER PORTFOLIO -->
+    <section id="panel-str001" class="tab-panel" hidden>
+      <div class="section-head">
+        <div>
+          <h2>STR-001 Adaptive Trend-Quality Rotation (30d LB)</h2>
+          <p id="str001Meta" class="text-muted">Loading live OKX 30d candle scan...</p>
+        </div>
+        <div class="pf-actions">
+          <button id="btnCaptureStr001" class="btn btn-secondary btn-sm" type="button">Save Scan Snapshot</button>
+          <button id="btnRefreshStr001" class="btn btn-primary btn-sm" type="button">Refresh Live Scan</button>
+        </div>
+      </div>
+
+      <div id="str001TargetCards" class="target-grid"></div>
+
+      <div class="card mt-md">
+        <h3>Paper Portfolio Tracker</h3>
+        <form id="portfolioForm" class="inline-form">
+          <label>
+            Portfolio Name
+            <input id="pfNameInput" type="text" maxlength="80" value="OKX Top-4 Paper" required />
+          </label>
+          <label>
+            Initial Capital ($)
+            <input id="pfCapitalInput" type="number" min="100" max="10000000" step="100" value="1000" required />
+          </label>
+          <label>
+            Fee Tier (bp)
+            <input id="pfFeeInput" type="number" min="-5" max="50" step="0.5" value="10" required />
+          </label>
+          <button class="btn btn-primary" type="submit">Create Live Top-4 Paper Portfolio</button>
+        </form>
+        <div id="portfolioList" class="pf-list mt-md"></div>
+      </div>
+
+      <div class="card mt-md">
+        <h3>Live OKX Universe Leaderboard</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Instrument</th>
+                <th>Live Price</th>
+                <th>30d Return</th>
+                <th>7d Return</th>
+                <th>Efficiency</th>
+                <th>Ann. Vol</th>
+                <th>Quality Score</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="str001TableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: OKX SPREAD & FEE SCREENER -->
+    <section id="panel-screener" class="tab-panel" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Live OKX Spot Spread vs. Maker Fee Screener</h2>
+          <p id="screenerMeta" class="text-muted">Loading live OKX spot tickers...</p>
+        </div>
+        <div class="pf-actions">
+          <select id="screenerTierSelect" aria-label="Select OKX fee tier"></select>
+          <input id="screenerSearch" type="search" placeholder="Filter symbol (e.g. SOL)" />
+          <button id="btnRefreshScreener" class="btn btn-secondary btn-sm" type="button">Refresh</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Pair</th>
+                <th>Mid Price</th>
+                <th>24h Chg</th>
+                <th>24h Volume</th>
+                <th>Spread</th>
+                <th>Half-Spread</th>
+                <th>Maker EV / Fill</th>
+                <th>Viability</th>
+              </tr>
+            </thead>
+            <tbody id="screenerTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: MATH-002 RISK LAB, ALERTS & SAVED SNAPSHOTS -->
+    <section id="panel-risk" class="tab-panel" hidden>
+      <div class="two-col">
+        <div class="card">
+          <div class="section-head-sm">
+            <h3>MATH-002 Kelly &amp; Variance-Drag Lab</h3>
+            <button id="btnCaptureKelly" class="btn btn-secondary btn-sm" type="button">Save Scenario</button>
+          </div>
+          <div class="slider-group">
+            <label>Expected Annual Edge (μ): <strong id="kellyEdgeVal" class="mono">45.0%</strong></label>
+            <input id="kellyEdge" type="range" min="-20" max="150" step="1" value="45" />
+          </div>
+          <div class="slider-group">
+            <label>Annualized Volatility (σ): <strong id="kellyVolVal" class="mono">85%</strong></label>
+            <input id="kellyVol" type="range" min="15" max="200" step="5" value="85" />
+          </div>
+          <div class="slider-group">
+            <label>Account Capital ($)</label>
+            <input id="kellyCap" type="number" min="100" step="100" value="10000" />
+          </div>
+          <div class="metric-list mt-sm">
+            <div class="metric-row"><span>Full Kelly (f* = μ / σ²)</span><span id="kellyFullOut" class="mono text-cyan">—</span></div>
+            <div class="metric-row"><span>Half-Kelly Recommended (½ f*)</span><span id="kellyHalfOut" class="mono text-green">—</span></div>
+            <div class="metric-row"><span>Log-Growth Rate g(f)</span><span id="kellyGrowthOut" class="mono">—</span></div>
+          </div>
+          <div id="kellySvgBox" class="chart-box mt-sm"></div>
+        </div>
+
+        <div class="card">
+          <h3>Custom Live Market Alerts</h3>
+          <form id="alertForm" class="stack-form">
+            <div class="form-row">
+              <select id="alertSymSelect">
+                <option value="BTC-USDT">BTC-USDT</option>
+                <option value="ETH-USDT">ETH-USDT</option>
+                <option value="SOL-USDT">SOL-USDT</option>
+                <option value="DOGE-USDT">DOGE-USDT</option>
+                <option value="ZEC-USDT">ZEC-USDT</option>
+                <option value="BANANA-USDT">BANANA-USDT</option>
+                <option value="VVV-USDT">VVV-USDT</option>
+                <option value="STRK-USDT">STRK-USDT</option>
+                <option value="CC-USDT">CC-USDT</option>
+              </select>
+              <select id="alertMetricSelect">
+                <option value="thin_queue_pct">Thin-Queue Depth (%)</option>
+                <option value="lead_lag_bp">Abs Lead-Lag (bp)</option>
+                <option value="spread_bp">Spread (bp)</option>
+                <option value="obi_abs">Abs OBI (0..1)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <select id="alertCompSelect">
+                <option value="lt">Drops below (&lt;)</option>
+                <option value="gt">Rises above (&gt;)</option>
+              </select>
+              <input id="alertThreshInput" type="number" step="0.1" value="20" required />
+            </div>
+            <div class="form-row">
+              <input id="alertNoteInput" type="text" maxlength="140" placeholder="Optional note (e.g. Pull passive bids)" />
+              <button class="btn btn-primary" type="submit">Add Alert</button>
+            </div>
+          </form>
+          <div id="alertRulesList" class="mt-md"></div>
+        </div>
+      </div>
+
+      <div class="card mt-md">
+        <h3>Saved Signal Snapshots Archive</h3>
+        <div id="snapshotsList"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Live public market telemetry from OKX &amp; Binance Vision · Analytical &amp; paper-trading tool only, not financial advice.</span>
+  </footer>
+
+  <script type="module" src="/app.bundle.js"></script>
+</body>
+</html>
