@@ -293,3 +293,121 @@ fn test_okx_jsonl_parser_and_l2_translation() {
     assert_eq!(tape.events.len(), 3);
 }
 
+#[test]
+fn test_str007_equal_vs_size_weighted_markout_and_cancel_decision() {
+    use str006_hft_engine::str007::{
+        compare_equal_vs_size_weighted_markout, evaluate_cancel_vs_keep, CancelDecisionInputs,
+    };
+
+    // Two tiny benign fills (+2 bp each, qty=1) and one huge toxic sweep (-5 bp, qty=20):
+    // Equal-weighted mean = (+2 +2 -5)/3 = -0.33 bp, or make tiny fills +3 bp -> eq = +0.33 bp > 0
+    // while size-weighted = (3 + 3 - 100)/22 = -4.27 bp < 0! (Exact STR-007 §3 paradox!)
+    let make_fill = |qty, fut_mid| {
+        let mut fm = [None; 11];
+        fm[8] = Some(fut_mid); // 1s horizon
+        FillRecord {
+            exchange_ts: 1_000_000,
+            side: Side::Bid,
+            fill_price: 10000,
+            qty,
+            is_maker: true,
+            was_cancel_in_flight: false,
+            mid_at_fill_ticks: 10000.0,
+            spread_at_fill_ticks: 2.0,
+            initial_queue_ahead: 0,
+            regime: VolRegime::Normal,
+            fee_ticks_per_unit: 0.0,
+            future_mids_ticks: fm,
+        }
+    };
+    let fills = vec![
+        make_fill(1, 10003.0),  // +3 bp
+        make_fill(1, 10003.0),  // +3 bp
+        make_fill(20, 9995.0),  // -5 bp
+    ];
+    let rows = compare_equal_vs_size_weighted_markout(&fills);
+    let r1s = rows[8];
+    assert!(r1s.equal_weight_net_bps > 0.0, "eq={}", r1s.equal_weight_net_bps);
+    assert!(r1s.size_weight_net_bps < -4.0, "sz={}", r1s.size_weight_net_bps);
+    assert!(r1s.size_toxicity_skew_bps < -4.0);
+
+    // Pre-emptive cancel decision: high toxic fill prob -> should_cancel = true
+    let dec = evaluate_cancel_vs_keep(&CancelDecisionInputs {
+        p_toxic_fill: 0.65,
+        expected_toxic_loss_bps: 3.5,
+        p_cancel_in_flight: 0.15,
+        p_benign_fill: 0.15,
+        expected_benign_edge_bps: 0.8,
+        lost_queue_value_bps: 0.25,
+        inventory_relief_bps: 0.10,
+    });
+    assert!(dec.should_cancel);
+    assert!(dec.net_cancel_advantage_bps > 1.0);
+}
+
+#[test]
+fn test_str008_exact_worked_example_and_replay_parity() {
+    use str006_hft_engine::str008::{
+        run_str008_worked_example, verify_replay_parity, VenueMarginState,
+    };
+    use str006_hft_engine::types::OrderCommand;
+
+    let (bounds, base, slip, delta) = run_str008_worked_example();
+
+    // STR-008 §4.2 exact quote bounds: 99.88 / 100.15
+    assert!((bounds.h_sell_vwap_b - 99.98).abs() < 1e-9);
+    assert!((bounds.h_buy_vwap_a - 100.04).abs() < 1e-9);
+    assert!((bounds.final_bid - 99.88).abs() < 1e-9);
+    assert!((bounds.final_ask - 100.15).abs() < 1e-9);
+
+    // Exact 5-trade P&L identity: 1.20 - 1.00046 - 0.10 + 0.04 = +0.13954
+    assert!((base.total_gross_pnl - 1.20).abs() < 1e-9);
+    assert!((base.total_fees_usd - 1.00046).abs() < 1e-9);
+    assert!((base.total_funding_usd - (-0.06)).abs() < 1e-9);
+    assert!((base.net_pnl_usd - 0.13954).abs() < 1e-6, "got {}", base.net_pnl_usd);
+    assert!((base.unhedged_exposure_unit_sec - 0.128).abs() < 1e-9);
+
+    // +$0.02 hedge exit shift -> -$0.06054, break-even delta ≈ $0.01395/unit
+    assert!((slip.net_pnl_usd - (-0.06054)).abs() < 1e-6, "got {}", slip.net_pnl_usd);
+    assert!((delta - 0.01395).abs() < 1e-4, "got {}", delta);
+
+    // Separate per-venue margin check (§3.5 example: L=52 vs 50+5 -> -3 shortfall!)
+    let venue_l = VenueMarginState { stressed_equity: 52.0, initial_margin: 50.0, maint_margin: 50.0, buffer_k: 5.0 };
+    let venue_h = VenueMarginState { stressed_equity: 180.0, initial_margin: 50.0, maint_margin: 50.0, buffer_k: 5.0 };
+    assert!(!venue_l.can_open_new());
+    assert!((venue_l.maint_headroom() - (-3.0)).abs() < 1e-9);
+    assert!(venue_h.can_open_new());
+
+    // Deterministic replay parity check (§2)
+    let c1 = vec![OrderCommand::Cancel { client_id: 1 }, OrderCommand::Cancel { client_id: 2 }];
+    let c2 = vec![OrderCommand::Cancel { client_id: 1 }, OrderCommand::Cancel { client_id: 3 }];
+    assert_eq!(verify_replay_parity(&c1, &c1), Ok(2));
+    assert_eq!(verify_replay_parity(&c1, &c2).unwrap_err().0, 1);
+}
+
+#[test]
+fn test_math002_kelly_misclassification_and_hard_dd_cap() {
+    use str006_hft_engine::math002::{
+        risk_constrained_kelly, run_math002_monte_carlo, solve_misclassification_breakeven,
+    };
+
+    // Exact Risk-Constrained Kelly fractions H from MATH-002 §10.4: 0.5549%, 1.1114%, 2.2360%
+    let h0 = risk_constrained_kelly(0.52, 0.05, 0.20) * 100.0;
+    let h1 = risk_constrained_kelly(0.54, 0.05, 0.20) * 100.0;
+    let h2 = risk_constrained_kelly(0.58, 0.05, 0.20) * 100.0;
+    assert!((h0 - 0.5549).abs() < 0.01, "h0={}", h0);
+    assert!((h1 - 1.1114).abs() < 0.01, "h1={}", h1);
+    assert!((h2 - 2.2360).abs() < 0.01, "h2={}", h2);
+
+    // Exact symmetric misclassification break-even threshold: 58.36%
+    let e_star = solve_misclassification_breakeven([0.52, 0.54, 0.58], [0.01, 0.02, 0.04]) * 100.0;
+    assert!((e_star - 58.36).abs() < 0.05, "e_star={}", e_star);
+
+    // Fast 1,000-path sanity check: D == G identically, and J strictly caps peak drawdown <= 20%
+    let sim = run_math002_monte_carlo(1_000, 500, 0.0, false, "test");
+    assert!((sim.schemes[3].mean_log_growth_bps - sim.schemes[6].mean_log_growth_bps).abs() < 1e-9);
+    assert_eq!(sim.schemes[9].prob_mdd_gt_20_pct, 0.0);
+    assert!(sim.paired_d_minus_k_bps > 4.5 && sim.paired_d_minus_k_bps < 6.5);
+}
+
+
