@@ -12,6 +12,9 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
+use str006_hft_engine::math002::{
+    risk_constrained_kelly, run_math002_monte_carlo, solve_misclassification_breakeven,
+};
 use str006_hft_engine::metrics::{
     alpha_decay_remaining, max_acceptable_latency_ms, PerformanceReport,
 };
@@ -26,11 +29,22 @@ use str006_hft_engine::simulator::{
     calibrate_simulator, generate_synthetic_tape, run_simulation, split_tape_walk_forward,
     LatencyProfile, SimulationMode, SimulatorConfig,
 };
-use str006_hft_engine::strategy::{BaselineStrategy, OptimizedHftStrategy};
+use str006_hft_engine::str007::{
+    compare_equal_vs_size_weighted_markout, evaluate_cancel_vs_keep, evaluate_thin_queue_signal,
+    CancelDecisionInputs,
+};
+use str006_hft_engine::str008::{evaluate_crn_speed_value, run_str008_worked_example};
+use str006_hft_engine::strategy::{BaselineStrategy, OptimizedHftStrategy, OptimizedStrategyParams};
 use str006_hft_engine::types::{InstrumentSpec, MarketEventKind, Rng, Side};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+
+    // STR-007 + STR-008 + MATH-002 Unified Research Suite Mode:
+    if args.iter().any(|a| a == "--research-suite") {
+        run_research_suite_cli();
+        return;
+    }
 
     // OKX Live Recording Replay & Paper-Trading Mode:
     //   cargo run --release -- --okx-jsonl recordings/DOGE-USDT.jsonl [recordings/BTC-USDT.jsonl ...]
@@ -710,4 +724,231 @@ fn serialize_okx_results_json(analyses: &[OkxPaperAnalysis]) -> String {
         .collect();
     format!("{{\n  \"instruments\": [\n    {}\n  ]\n}}\n", entries.join(",\n    "))
 }
+
+fn run_research_suite_cli() {
+    println!("==============================================================================");
+    println!("  STR-007 + STR-008 + MATH-002 Executable Research & Verification Suite (Rust)");
+    println!("==============================================================================\n");
+
+    // -------------------------------------------------------------------------
+    // PART 1: STR-007 (Equal vs Size-Weighted Markout, Thin-Queue Signal, Cancel EV)
+    // -------------------------------------------------------------------------
+    let spec = InstrumentSpec::default();
+    let tape = generate_synthetic_tape(spec, 20_000, 2027_007);
+    let (_tr, te) = split_tape_walk_forward(&tape, 0.50);
+    let mut base_s = BaselineStrategy::new(
+        spec,
+        FairPriceEngine::new(spec, MicropriceTable::default(), MultiFactorWeights::default()),
+    );
+    let base_sim = run_simulation(&te, &mut base_s, SimulatorConfig::realistic(7), Some("STR-007 Base"));
+    let eq_sz = compare_equal_vs_size_weighted_markout(&base_sim.fills);
+    let thin_sim = evaluate_thin_queue_signal(&te, 0.20, 100);
+
+    // Also test STR-007 Thin-Queue signal on live recorded OKX BTC-USDT if available!
+    let live_btc_path = Path::new("recordings/leadlag_BTC-USDT.jsonl");
+    let thin_live_okx = if live_btc_path.exists() {
+        load_okx_jsonl(live_btc_path)
+            .ok()
+            .map(|(lt, _)| evaluate_thin_queue_signal(&lt, 0.20, 100))
+    } else {
+        None
+    };
+
+    let cancel_eval = evaluate_cancel_vs_keep(&CancelDecisionInputs {
+        p_toxic_fill: 0.65,
+        expected_toxic_loss_bps: 3.5,
+        p_cancel_in_flight: 0.15,
+        p_benign_fill: 0.15,
+        expected_benign_edge_bps: 0.8,
+        lost_queue_value_bps: 0.25,
+        inventory_relief_bps: 0.10,
+    });
+
+    println!("[STR-007] Market-Making Toxicity & Thin-Queue Escape Analysis:");
+    println!(
+        "  Equal vs Size-Weighted Net Markout (100ms / 1s / 5s): 100ms eq={:+.2}bp vs sz={:+.2}bp | 1s eq={:+.2}bp vs sz={:+.2}bp | 5s eq={:+.2}bp vs sz={:+.2}bp",
+        eq_sz[5].equal_weight_net_bps, eq_sz[5].size_weight_net_bps,
+        eq_sz[8].equal_weight_net_bps, eq_sz[8].size_weight_net_bps,
+        eq_sz[10].equal_weight_net_bps, eq_sz[10].size_weight_net_bps
+    );
+    println!(
+        "  Thin-Queue (<20% depth share -> 100ms outward shift) on Sim: {:.2}% ({}/{}) vs Thick {:.2}% (Lift: {:.2}x)",
+        thin_sim.thin_outward_rate_pct, thin_sim.thin_outward_moves, thin_sim.thin_observations,
+        thin_sim.thick_outward_rate_pct, thin_sim.lift_ratio
+    );
+    if let Some(tl) = thin_live_okx {
+        println!(
+            "  Thin-Queue (<20% depth share -> 100ms outward shift) on LIVE OKX BTC-USDT: {:.2}% ({}/{}) vs Thick {:.2}% (Lift: {:.2}x)",
+            tl.thin_outward_rate_pct, tl.thin_outward_moves, tl.thin_observations,
+            tl.thick_outward_rate_pct, tl.lift_ratio
+        );
+    }
+    println!(
+        "  Cancel-vs-Keep EV (§6 example): EV_keep={:+.2}bp | EV_cancel={:+.2}bp | Net Advantage={:+.2}bp -> {}\n",
+        cancel_eval.ev_keep_bps,
+        cancel_eval.ev_cancel_bps,
+        cancel_eval.net_cancel_advantage_bps,
+        if cancel_eval.should_cancel { "CANCEL" } else { "KEEP" }
+    );
+
+    // -------------------------------------------------------------------------
+    // PART 2: STR-008 (Cross-Exchange Quote Bounds, Dual-Venue Ledger, CRN Speed Valuation)
+    // -------------------------------------------------------------------------
+    let (bounds, base_l, slip_l, be_delta) = run_str008_worked_example();
+    let crn = evaluate_crn_speed_value(
+        &te,
+        || {
+            OptimizedHftStrategy::new(
+                FairPriceEngine::new(spec, MicropriceTable::default(), MultiFactorWeights::default()),
+                RiskConfig::default(),
+                OptimizedStrategyParams::default(),
+            )
+        },
+        1.5,
+        12.0,
+        25.0, // $25/hr colocation & low-latency infra cost
+        42,
+    );
+
+    println!("[STR-008] Cross-Exchange Market Making & CRN Paired Latency Valuation:");
+    println!(
+        "  §3.4 Executable-Depth Quote Bounds: H_sell_VWAP={:.2}, H_buy_VWAP={:.2} -> L Quotes: {:.2} / {:.2}",
+        bounds.h_sell_vwap_b, bounds.h_buy_vwap_a, bounds.final_bid, bounds.final_ask
+    );
+    println!(
+        "  §4.2 Dual-Venue Ledger Verification: Gross=${:.2} - Fees=${:.5} + Funding=${:+.2} = Net ${:+.5} (Unhedged ∫|N|dt = {:.3} unit·s)",
+        base_l.total_gross_pnl, base_l.total_fees_usd, base_l.total_funding_usd, base_l.net_pnl_usd, base_l.unhedged_exposure_unit_sec
+    );
+    println!(
+        "  §4.2 Hedge Exit +$0.02 Slippage Test: Net ${:+.5} | Exact Break-Even Exit Slippage δ = ${:.5}/unit",
+        slip_l.net_pnl_usd, be_delta
+    );
+    println!(
+        "  §6 CRN Paired Speed Valuation (1.5ms vs 12.0ms on identical path, infra=$25/hr): Fast=${:+.2}/hr ({} fills, CIF {:.1}%) vs Slow=${:+.2}/hr ({} fills, CIF {:.1}%) -> Gross Speed Value=${:+.2}/hr | Net ROI=${:+.2}/hr\n",
+        crn.fast_pnl_per_hour_usd, crn.fast_fills, crn.fast_cif_rate_pct,
+        crn.slow_pnl_per_hour_usd, crn.slow_fills, crn.slow_cif_rate_pct,
+        crn.gross_speed_value_per_hour_usd, crn.net_speed_roi_per_hour_usd
+    );
+
+    // -------------------------------------------------------------------------
+    // PART 3: MATH-002 (20,000 x 500 = 10M Trades Exact Kelly & Loss Clustering Monte Carlo)
+    // -------------------------------------------------------------------------
+    let t0 = Instant::now();
+    let e_star = solve_misclassification_breakeven([0.52, 0.54, 0.58], [0.01, 0.02, 0.04]) * 100.0;
+    let h_fracs = [
+        risk_constrained_kelly(0.52, 0.05, 0.20) * 100.0,
+        risk_constrained_kelly(0.54, 0.05, 0.20) * 100.0,
+        risk_constrained_kelly(0.58, 0.05, 0.20) * 100.0,
+    ];
+    let mc_indep = run_math002_monte_carlo(20_000, 500, 0.0, false, "Independent (e=0%)");
+    let mc_err30 = run_math002_monte_carlo(20_000, 500, 0.30, false, "Independent (e=30%)");
+    let mc_err67 = run_math002_monte_carlo(20_000, 500, 2.0 / 3.0, false, "Independent (e=66.7%)");
+    let mc_clust = run_math002_monte_carlo(20_000, 500, 0.0, true, "Clustered Losses (e=0%)");
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1_000.0;
+
+    println!(
+        "[MATH-002] Exact 20,000 × 500 Monte Carlo (40M total trades simulated in {:.0} ms):",
+        elapsed_ms
+    );
+    println!(
+        "  Analytical Verification: Risk-Constrained Kelly H = [{:.4}%, {:.4}%, {:.4}%] | Misclass Break-Even e* = {:.2}%",
+        h_fracs[0], h_fracs[1], h_fracs[2], e_star
+    );
+    println!(
+        "  Paired D (Tiered 1/2/4%) - K (Fixed 2.333%): {:+.2} ± {:.2} bp/trade (95% CI: [{:.2}, {:.2}] bp)",
+        mc_indep.paired_d_minus_k_bps,
+        mc_indep.paired_d_minus_k_ci95_half_bps,
+        mc_indep.paired_d_minus_k_bps - mc_indep.paired_d_minus_k_ci95_half_bps,
+        mc_indep.paired_d_minus_k_bps + mc_indep.paired_d_minus_k_ci95_half_bps
+    );
+    println!(
+        "    {:<3} {:<24} | {:>12} | {:>6} | {:>6} | {:>7} | {:>7} | {:>7} | {:>7}",
+        "Grp", "Sizing Scheme", "g ± SE (bp)", "W P05", "W P50", "MDD50%", "MDD95%", "P<80%", "DD>20%"
+    );
+    println!("    {:-<99}", "");
+    for s in &mc_indep.schemes {
+        println!(
+            "    {:<3} {:<24} | {:>5.2} ± {:>4.3} | {:>6.3} | {:>6.3} | {:>6.2}% | {:>6.2}% | {:>6.2}% | {:>6.2}%",
+            s.code,
+            s.name,
+            s.mean_log_growth_bps,
+            s.se_log_growth_bps,
+            s.wealth_p05,
+            s.wealth_p50,
+            s.mdd_p50_pct,
+            s.mdd_p95_pct,
+            s.prob_below_80_init_pct,
+            s.prob_mdd_gt_20_pct
+        );
+    }
+    println!("\n  [MATH-002 Stress Matrix — Tiered D vs Fixed K & Risk-Constrained H]:");
+    for sc in [&mc_indep, &mc_err30, &mc_err67, &mc_clust] {
+        let d = &sc.schemes[3];
+        let h = &sc.schemes[7];
+        println!(
+            "    {:<25} | D g={:>5.2}bp | D-K={:>+6.2}bp | D MDD95={:>5.2}% | D P<80%={:>5.2}% | H P<80%={:>5.2}%",
+            sc.label,
+            d.mean_log_growth_bps,
+            sc.paired_d_minus_k_bps,
+            d.mdd_p95_pct,
+            d.prob_below_80_init_pct,
+            h.prob_below_80_init_pct
+        );
+    }
+
+    // Export JSON summary
+    let out_dir = Path::new("results");
+    if fs::create_dir_all(out_dir).is_ok() {
+        let schemes_json: Vec<String> = mc_indep
+            .schemes
+            .iter()
+            .map(|s| {
+                format!(
+                    "{{\"code\":\"{}\",\"name\":\"{}\",\"g_bps\":{:.3},\"se_bps\":{:.4},\"w_p05\":{:.3},\"w_p50\":{:.3},\"w_p95\":{:.3},\"mdd_p50_pct\":{:.2},\"mdd_p95_pct\":{:.2},\"prob_below_80_pct\":{:.3},\"prob_mdd_gt_20_pct\":{:.3}}}",
+                    s.code, s.name, s.mean_log_growth_bps, s.se_log_growth_bps, s.wealth_p05, s.wealth_p50, s.wealth_p95, s.mdd_p50_pct, s.mdd_p95_pct, s.prob_below_80_init_pct, s.prob_mdd_gt_20_pct
+                )
+            })
+            .collect();
+        let stress_json: Vec<String> = [&mc_indep, &mc_err30, &mc_err67, &mc_clust]
+            .iter()
+            .map(|sc| {
+                let d = &sc.schemes[3];
+                let h = &sc.schemes[7];
+                format!(
+                    "{{\"label\":\"{}\",\"d_g_bps\":{:.2},\"d_minus_k_bps\":{:.2},\"d_mdd_p95_pct\":{:.2},\"d_below_80_pct\":{:.2},\"h_below_80_pct\":{:.2}}}",
+                    sc.label, d.mean_log_growth_bps, sc.paired_d_minus_k_bps, d.mdd_p95_pct, d.prob_below_80_init_pct, h.prob_below_80_init_pct
+                )
+            })
+            .collect();
+        let json = format!(
+            "{{\n  \"str007\": {{\"eq_1s_bps\": {:.4}, \"sz_1s_bps\": {:.4}, \"thin_sim_pct\": {:.2}, \"thick_sim_pct\": {:.2}, \"thin_sim_lift\": {:.2}, \"cancel_adv_bps\": {:.4}}},\n  \"str008\": {{\"quote_bid\": {:.2}, \"quote_ask\": {:.2}, \"worked_net_pnl\": {:.5}, \"slip_net_pnl\": {:.5}, \"breakeven_delta\": {:.5}, \"unhedged_unit_sec\": {:.3}, \"crn_fast_hr\": {:.2}, \"crn_slow_hr\": {:.2}, \"crn_gross_speed_hr\": {:.2}, \"crn_net_roi_hr\": {:.2}}},\n  \"math002\": {{\"runtime_ms\": {:.1}, \"misclass_breakeven_pct\": {:.2}, \"paired_d_minus_k_bps\": {:.2}, \"schemes\": [{}], \"stress\": [{}]}}\n}}\n",
+            eq_sz[8].equal_weight_net_bps,
+            eq_sz[8].size_weight_net_bps,
+            thin_sim.thin_outward_rate_pct,
+            thin_sim.thick_outward_rate_pct,
+            thin_sim.lift_ratio,
+            cancel_eval.net_cancel_advantage_bps,
+            bounds.final_bid,
+            bounds.final_ask,
+            base_l.net_pnl_usd,
+            slip_l.net_pnl_usd,
+            be_delta,
+            base_l.unhedged_exposure_unit_sec,
+            crn.fast_pnl_per_hour_usd,
+            crn.slow_pnl_per_hour_usd,
+            crn.gross_speed_value_per_hour_usd,
+            crn.net_speed_roi_per_hour_usd,
+            elapsed_ms,
+            e_star,
+            mc_indep.paired_d_minus_k_bps,
+            schemes_json.join(","),
+            stress_json.join(",")
+        );
+        let out_path = out_dir.join("str007_008_math002_results.json");
+        if fs::write(&out_path, json).is_ok() {
+            println!("\n[Export] Saved unified research suite results to {}", out_path.display());
+        }
+    }
+}
+
 

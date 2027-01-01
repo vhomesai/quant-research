@@ -1,4 +1,5 @@
 pub mod feed;
+pub mod math002;
 pub mod metrics;
 pub mod okx;
 pub mod optimizer;
@@ -7,5 +8,7 @@ pub mod orderbook;
 pub mod pricing;
 pub mod risk;
 pub mod simulator;
+pub mod str007;
+pub mod str008;
 pub mod strategy;
 pub mod types;
