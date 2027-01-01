@@ -1,0 +1,11 @@
+[package]
+name = "str006-hft-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Executable, optimized Rust implementation of STR-006 HFT market-making engine, event-driven simulator, calibration loop, and walk-forward optimizer."
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
