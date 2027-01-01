@@ -601,6 +601,18 @@ fn run_okx_cli(paths: &[&String]) {
             analysis.live_obi_1s_ic,
             analysis.half_spread_ceiling_bps
         );
+        if !analysis.lead_lag_decay.is_empty() {
+            let decay_str: Vec<String> = analysis
+                .lead_lag_decay
+                .iter()
+                .map(|p| format!("{}ms={:+.3}", p.horizon_ms, p.ic))
+                .collect();
+            println!(
+                "  => Cross-Venue Lead-Lag IC ({} lead ticks): {}",
+                analysis.summary.lead_ticks,
+                decay_str.join(" | ")
+            );
+        }
         println!(
             "  => Empirical Break-Even Maker Fee on {}: {:+.2} bp (vs OKX Retail VIP0 +8.00 bp; spread gap = {:+.2} bp)\n",
             analysis.summary.inst_id,
@@ -656,12 +668,23 @@ fn serialize_okx_results_json(analyses: &[OkxPaperAnalysis]) -> String {
                     )
                 })
                 .collect();
+            let ll_json: Vec<String> = a
+                .lead_lag_decay
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{{\"horizon_ms\":{},\"ic\":{:.4},\"samples\":{}}}",
+                        p.horizon_ms, p.ic, p.sample_count
+                    )
+                })
+                .collect();
             format!(
-                "{{\"inst_id\":\"{}\",\"duration_sec\":{:.2},\"book_updates\":{},\"trade_prints\":{},\"trade_volume_usd\":{:.2},\"seq_gaps\":{},\"mean_mid_usd\":{:.8},\"tick_size\":{:.10},\"mean_spread_ticks\":{:.3},\"mean_spread_bps\":{:.4},\"p95_spread_bps\":{:.4},\"half_spread_ceiling_bps\":{:.4},\"live_obi_1s_ic\":{:.4},\"feed_latency_p50_ms\":{:.2},\"feed_latency_p99_ms\":{:.2},\"baseline_gross_fills\":{},\"baseline_gross_1s_bps\":{:.4},\"optimized_gross_fills\":{},\"optimized_gross_1s_bps\":{:.4},\"optimized_gross_pnl_usd\":{:.4},\"break_even_maker_fee_bps\":{:.4},\"markout_curve_gross\":[{}],\"fee_tiers\":[{}]}}",
+                "{{\"inst_id\":\"{}\",\"duration_sec\":{:.2},\"book_updates\":{},\"trade_prints\":{},\"lead_ticks\":{},\"trade_volume_usd\":{:.2},\"seq_gaps\":{},\"mean_mid_usd\":{:.8},\"tick_size\":{:.10},\"mean_spread_ticks\":{:.3},\"mean_spread_bps\":{:.4},\"p95_spread_bps\":{:.4},\"half_spread_ceiling_bps\":{:.4},\"live_obi_1s_ic\":{:.4},\"feed_latency_p50_ms\":{:.2},\"feed_latency_p99_ms\":{:.2},\"baseline_gross_fills\":{},\"baseline_gross_1s_bps\":{:.4},\"optimized_gross_fills\":{},\"optimized_gross_1s_bps\":{:.4},\"optimized_gross_pnl_usd\":{:.4},\"break_even_maker_fee_bps\":{:.4},\"lead_lag_decay\":[{}],\"markout_curve_gross\":[{}],\"fee_tiers\":[{}]}}",
                 s.inst_id,
                 s.duration_sec,
                 s.book_updates,
                 s.trade_prints,
+                s.lead_ticks,
                 s.trade_volume_usd,
                 s.seq_gaps,
                 s.mean_mid_usd,
@@ -679,6 +702,7 @@ fn serialize_okx_results_json(analyses: &[OkxPaperAnalysis]) -> String {
                 a.optimized_zero_fee.avg_net_markout_1s_bps,
                 a.optimized_zero_fee.net_pnl_usd,
                 a.break_even_maker_fee_bps,
+                ll_json.join(","),
                 mk_opt.join(","),
                 tiers.join(",")
             )

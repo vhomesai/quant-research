@@ -1,0 +1,39 @@
+name: Quant Research CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust-hft-engine:
+    name: Rust STR-006 HFT Engine (test & release build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: strategies/STR-006/hft-engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run unit & integration tests
+        run: cargo test --all-targets
+      - name: Build release binary (warnings check)
+        run: cargo build --release
+
+  python-scripts:
+    name: Python OKX & STR-001 Scripts (syntax check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile-check all Python research scripts
+        run: |
+          python3 -m py_compile \
+            scripts/okx_combo_optimizer.py \
+            scripts/str001_okx_scanner.py \
+            scripts/str001_full_backtest.py \
+            strategies/STR-006/hft-engine/scripts/okx_recorder.py \
+            strategies/STR-006/hft-engine/scripts/cross_venue_recorder.py

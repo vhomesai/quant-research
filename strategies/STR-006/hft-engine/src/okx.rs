@@ -70,6 +70,7 @@ pub struct OkxTapeSummary {
     pub duration_sec: f64,
     pub book_updates: u64,
     pub trade_prints: u64,
+    pub lead_ticks: u64,
     pub total_events: usize,
     pub seq_gaps: u64,
     pub mean_mid_usd: f64,
@@ -79,6 +80,13 @@ pub struct OkxTapeSummary {
     pub trade_volume_usd: f64,
     pub feed_latency_p50_ms: f64,
     pub feed_latency_p99_ms: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LeadLagDecayPoint {
+    pub horizon_ms: u64,
+    pub ic: f64,
+    pub sample_count: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +107,8 @@ pub struct OkxPaperAnalysis {
     pub half_spread_ceiling_bps: f64,
     /// Live empirical correlation corr(OBI_t, M_{t+1s} - M_t) on the recorded OKX book.
     pub live_obi_1s_ic: f64,
+    /// Empirical cross-venue Lead-Lag IC curve across [50ms, 100ms, 250ms, 500ms, 1s, 2s, 5s].
+    pub lead_lag_decay: Vec<LeadLagDecayPoint>,
     pub calibrated_weights: MultiFactorWeights,
     pub best_params: OptimizedStrategyParams,
 }
@@ -135,6 +145,7 @@ pub fn load_okx_jsonl<P: AsRef<Path>>(path: P) -> Result<(MarketTape, OkxTapeSum
     let mut seq_gaps: u64 = 0;
     let mut book_updates: u64 = 0;
     let mut trade_prints: u64 = 0;
+    let mut lead_ticks: u64 = 0;
     let mut trade_volume_usd: f64 = 0.0;
     let mut first_ts: Option<TimestampNs> = None;
     let mut last_ts: TimestampNs = 0;
@@ -406,6 +417,33 @@ pub fn load_okx_jsonl<P: AsRef<Path>>(path: P) -> Result<(MarketTape, OkxTapeSum
                 trade_volume_usd += px_f * sz_f;
             }
 
+            "lead" => {
+                if !have_snapshot {
+                    continue;
+                }
+                let ts_ms = extract_json_u64(trimmed, "ts_ms").unwrap_or(0);
+                let exch_ts = ts_ms.saturating_mul(1_000_000).max(last_ts + 1);
+                last_ts = last_ts.max(exch_ts);
+                let mid_f = extract_json_str(trimmed, "mid")
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                if mid_f <= 0.0 {
+                    continue;
+                }
+                let regime = classify_regime(ewma_abs_dmid);
+                events.push(TapeEvent {
+                    seq: seq_out,
+                    exchange_ts: exch_ts,
+                    kind: MarketEventKind::LeadingMarketTick {
+                        lead_mid_price: mid_f,
+                        regime,
+                    },
+                    regime,
+                });
+                seq_out += 1;
+                lead_ticks += 1;
+            }
+
             _ => {}
         }
     }
@@ -470,6 +508,7 @@ pub fn load_okx_jsonl<P: AsRef<Path>>(path: P) -> Result<(MarketTape, OkxTapeSum
         duration_sec,
         book_updates,
         trade_prints,
+        lead_ticks,
         total_events: events.len(),
         seq_gaps,
         mean_mid_usd,
@@ -580,6 +619,7 @@ pub fn run_okx_paper_analysis(
 
     let half_spread_ceiling_bps = 0.5 * summary.mean_spread_bps;
     let live_obi_1s_ic = compute_live_obi_ic(tape, 1_000);
+    let lead_lag_decay = compute_lead_lag_decay(tape);
 
     OkxPaperAnalysis {
         summary,
@@ -589,9 +629,87 @@ pub fn run_okx_paper_analysis(
         break_even_maker_fee_bps,
         half_spread_ceiling_bps,
         live_obi_1s_ic,
+        lead_lag_decay,
         calibrated_weights: weights,
         best_params: opt_params,
     }
+}
+
+/// Compute cross-venue Lead-Lag IC: `corr(LeadMid_t - OkxMid_t, OkxMid_{t+τ} - OkxMid_t)`
+/// across multiple horizons `[50ms, 100ms, 250ms, 500ms, 1s, 2s, 5s]` (STR-006 Ch. 3 & §5.5).
+fn compute_lead_lag_decay(tape: &MarketTape) -> Vec<LeadLagDecayPoint> {
+    let horizons_ms = [50u64, 100, 250, 500, 1_000, 2_000, 5_000];
+    let mut book = crate::orderbook::OrderBook::with_capacity(1024);
+    for ev in &tape.initial_book_events {
+        book.apply_event(ev);
+    }
+
+    // Collect (ts, lead_minus_okx_ticks, okx_mid_ticks) whenever a LeadingMarketTick arrives
+    let mut lead_obs: Vec<(TimestampNs, f64, f64)> = Vec::new();
+    for ev in &tape.events {
+        match ev.kind {
+            MarketEventKind::LeadingMarketTick { lead_mid_price, .. } => {
+                let bbo = book.bbo();
+                if bbo.valid {
+                    let lead_ticks = lead_mid_price / tape.spec.tick_size;
+                    let okx_mid = bbo.mid_ticks();
+                    let diff = lead_ticks - okx_mid;
+                    if diff.abs() < 10_000.0 {
+                        lead_obs.push((ev.exchange_ts, diff, okx_mid));
+                    }
+                }
+            }
+            _ => book.apply_event(&ev.kind),
+        }
+    }
+
+    if lead_obs.len() < 10 {
+        return Vec::new();
+    }
+
+    let mut out = Vec::with_capacity(horizons_ms.len());
+    for &h_ms in &horizons_ms {
+        let h_ns = h_ms * 1_000_000;
+        let mut xs = Vec::with_capacity(lead_obs.len());
+        let mut ys = Vec::with_capacity(lead_obs.len());
+        for &(ts, diff, okx_mid) in &lead_obs {
+            let target = ts.saturating_add(h_ns);
+            let pos = tape.mid_timeline.partition_point(|&(t, _)| t < target);
+            if pos < tape.mid_timeline.len() {
+                xs.push(diff);
+                ys.push(tape.mid_timeline[pos].1 - okx_mid);
+            }
+        }
+        let n = xs.len();
+        let ic = if n >= 10 {
+            let mx = xs.iter().sum::<f64>() / n as f64;
+            let my = ys.iter().sum::<f64>() / n as f64;
+            let mut num = 0.0;
+            let mut dx = 0.0;
+            let mut dy = 0.0;
+            for i in 0..n {
+                let a = xs[i] - mx;
+                let b = ys[i] - my;
+                num += a * b;
+                dx += a * a;
+                dy += b * b;
+            }
+            let d = (dx * dy).sqrt();
+            if d > 1e-12 {
+                (num / d).clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        out.push(LeadLagDecayPoint {
+            horizon_ms: h_ms,
+            ic,
+            sample_count: n,
+        });
+    }
+    out
 }
 
 /// Measure empirical Pearson correlation between top-of-book OBI and forward mid-price change

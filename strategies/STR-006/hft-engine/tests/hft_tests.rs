@@ -275,6 +275,7 @@ fn test_okx_jsonl_parser_and_l2_translation() {
         "{\"type\":\"instrument\",\"instId\":\"DOGE-USDT\",\"tickSz\":\"0.00001\",\"lotSz\":\"0.000001\",\"minSz\":\"10\"}\n",
         "{\"type\":\"books\",\"action\":\"snapshot\",\"instId\":\"DOGE-USDT\",\"ts_ms\":1700000000000,\"recv_ns\":1700000000015000000,\"seq\":100,\"prev_seq\":-1,\"bids\":[[\"0.04607\",\"5000\"],[\"0.04606\",\"8000\"]],\"asks\":[[\"0.04608\",\"4500\"],[\"0.04609\",\"9000\"]]}\n",
         "{\"type\":\"books\",\"action\":\"update\",\"instId\":\"DOGE-USDT\",\"ts_ms\":1700000000200,\"recv_ns\":1700000000218000000,\"seq\":101,\"prev_seq\":100,\"bids\":[[\"0.04607\",\"4200\"]],\"asks\":[]}\n",
+        "{\"type\":\"lead\",\"venue\":\"binance\",\"instId\":\"DOGE-USDT\",\"ts_ms\":1700000000220,\"recv_ns\":1700000000220000000,\"bid\":\"0.04608\",\"ask\":\"0.04609\",\"mid\":\"0.046085\"}\n",
         "{\"type\":\"trade\",\"instId\":\"DOGE-USDT\",\"ts_ms\":1700000000250,\"recv_ns\":1700000000265000000,\"px\":\"0.04608\",\"sz\":\"300\",\"side\":\"buy\"}\n"
     );
     std::fs::write(&tmp, sample).unwrap();
@@ -284,10 +285,11 @@ fn test_okx_jsonl_parser_and_l2_translation() {
     assert_eq!(summary.inst_id, "DOGE-USDT");
     assert_eq!(summary.book_updates, 2);
     assert_eq!(summary.trade_prints, 1);
+    assert_eq!(summary.lead_ticks, 1);
     assert_eq!(summary.seq_gaps, 0);
     assert!((summary.mean_spread_ticks - 1.0).abs() < 1e-6);
     assert!((summary.mean_spread_bps - 2.1704).abs() < 0.05);
     assert_eq!(tape.initial_book_events.len(), 4);
-    assert_eq!(tape.events.len(), 2);
+    assert_eq!(tape.events.len(), 3);
 }
 
